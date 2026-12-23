@@ -7,6 +7,7 @@ correctness = "error"
 "jsx-a11y/alt-text" = ["error", { elements = ["img"], img = ["Image"] }]
 "react-hooks/unsupported-syntax" = "error"
 "react/display-name" = "error"
+"react/jsx-key" = ["error", { checkArraysOutsideJSX = true }]
 "react/jsx-no-comment-textnodes" = "error"
 "react/no-deprecated" = "error"
 "react/no-unescaped-entities" = "error"
@@ -16,7 +17,7 @@ correctness = "error"
 "@typescript-eslint/ban-ts-comment" = "error"
 "@typescript-eslint/no-array-constructor" = "error"
 "@typescript-eslint/no-empty-object-type" = "error"
-"@typescript-eslint/no-namespace" = "error"
+"@typescript-eslint/no-namespace" = ["error", { allowDeclarations = false }]
 "@typescript-eslint/no-unnecessary-type-constraint" = "error"
 "@typescript-eslint/no-unsafe-function-type" = "error"
 "no-var" = "error"
