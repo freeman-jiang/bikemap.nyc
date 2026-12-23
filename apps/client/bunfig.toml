@@ -1,0 +1,24 @@
+[lint.categories]
+correctness = "error"
+
+[lint.rules]
+"@typescript-eslint/no-require-imports" = "error"
+"import/no-anonymous-default-export" = "error"
+"jsx-a11y/alt-text" = ["error", { elements = ["img"], img = ["Image"] }]
+"react-hooks/unsupported-syntax" = "error"
+"react/display-name" = "error"
+"react/jsx-no-comment-textnodes" = "error"
+"react/no-deprecated" = "error"
+"react/no-unescaped-entities" = "error"
+"react/require-render-return" = "error"
+# Reported in the code today. Next's ESLint set did not have these two.
+"@typescript-eslint/no-floating-promises" = "off"
+"jsx-a11y/no-autofocus" = "off"
+# Warnings, as before.
+"@next/next/no-img-element" = "warn"
+"@typescript-eslint/no-unused-vars" = "warn"
+
+[[lint.overrides]]
+# The installed hooks plugin was older and did not report these.
+files = ["components/BikeMap.tsx", "components/Search.tsx"]
+rules = { "react-hooks/immutability" = "off", "react-hooks/refs" = "off", "react-hooks/set-state-in-effect" = "off", "react-hooks/void-use-memo" = "off", "@next/next/no-html-link-for-pages" = "off" }
