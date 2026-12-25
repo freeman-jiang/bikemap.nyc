@@ -1,0 +1,11 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The site as static files on Cloudflare. The dots repository owns the address: a route in
+  // infra/cloudflare/sites.tf gives bikemap.nyc to this Worker.
+  "name": "bikemap-web",
+  "account_id": "126ee06e5f65d3146df84cd021000442",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./out", "not_found_handling": "404-page" }
+}

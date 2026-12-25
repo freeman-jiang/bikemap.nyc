@@ -54,6 +54,10 @@ bun dev
 
 **Note:** The client queries parquet files from the official hosted CDN by default. You don't need to run the processing pipeline unless you want to regenerate the data. See the [processing README](packages/processing/README.md) for how to run the pipeline.
 
+## Deployment
+
+`bun run build` writes static files to `apps/client/out`. The Cloudflare Worker `bikemap-web` serves them (`apps/client/wrangler.jsonc`). `bun run deploy` in `apps/client` builds and uploads them, and needs `NEXT_PUBLIC_MAPBOX_TOKEN`. That token works only on the page's real address, so the map stays empty on `bikemap-web.freemanjiang.workers.dev`.
+
 ## Why
 
 I built this project because I think it is cool and beautiful :)
