@@ -59,7 +59,7 @@ bun dev
 
 `bun run build` writes static files to `apps/client/out`. The Cloudflare Worker `bikemap-web` serves them (`apps/client/wrangler.jsonc`). A push to `main` goes live: Cloudflare runs `bun run deploy` in `apps/client`, which builds and uploads them. The public Mapbox token comes from the build variable `NEXT_PUBLIC_MAPBOX_TOKEN` and works only on the page's real address, so the map stays empty on `bikemap-web.freemanjiang.workers.dev`.
 
-Vercel keeps its last version of December 2026 as the way back and builds nothing (`apps/client/vercel.json`).
+To go back, put an older version of `bikemap-web` live again with `wrangler rollback <version> --name bikemap-web`. Vercel does not serve the site any more, and it builds nothing (`apps/client/vercel.json`).
 
 ## Why
 
