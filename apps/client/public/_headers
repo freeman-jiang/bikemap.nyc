@@ -1,0 +1,7 @@
+/*
+  Strict-Transport-Security: max-age=63072000
+  Access-Control-Allow-Origin: *
+# A missing file would get this too. So a rule of the zone sets no-store on it
+# (infra/cloudflare/rules.tf in the dots repository)
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable
