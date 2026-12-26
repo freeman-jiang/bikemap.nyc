@@ -105,7 +105,10 @@ export class TripDataService {
     console.log(`Trip data service initialized: ${tripMap.size} trips loaded`);
 
     if (hasStartTrips({ realWindowStartMs, batchId: 0 })) {
-      this.loadDuckDBInBackground();
+      // After the start files, bikes come from DuckDB. Its first query is slow, because DuckDB itself, its parquet
+      // extension and the metadata of the day load first. So it runs long before its batch is due.
+      this.prefetchBatch(NUM_START_BATCHES);
+      checkStartTrips().catch((error) => console.error("[TripDataService]", error));
     }
     return tripMap;
   }
@@ -135,7 +138,6 @@ export class TripDataService {
    * Prefetch a batch in the background.
    */
   prefetchBatch(batchId: number): void {
-    if (this.terminated) return;
     if (!this.loadedBatches.has(batchId) && !this.loadingBatches.has(batchId)) {
       this.loadBatch(batchId).catch((err) => {
         // Don't report errors if service was terminated (e.g., user changed time)
@@ -343,22 +345,8 @@ export class TripDataService {
     }
 
     await duckdbService.init();
+    if (this.terminated) throw new Error("Service terminated");
     console.log(`Fetching batch ${batchId} from DuckDB...`);
     return getBatchTrips({ queries: duckdbService, realWindowStartMs, batchId });
-  }
-
-  /**
-   * After the start files, bikes come from DuckDB. Its first query is slow, because it also loads the parquet
-   * extension and the metadata of the day. So it runs long before its batch is due, and Search is ready early.
-   */
-  private async loadDuckDBInBackground(): Promise<void> {
-    try {
-      await duckdbService.init();
-      this.prefetchBatch(NUM_START_BATCHES);
-      await checkStartTrips();
-    } catch (error) {
-      // The next batch or search starts DuckDB again and shows its own error
-      console.error("[TripDataService] Background load failed:", error);
-    }
   }
 }

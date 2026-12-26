@@ -455,7 +455,7 @@ async function main() {
 
   const totalTime = Date.now() - startTime;
   console.log(`\nDone in ${(totalTime / 1000).toFixed(1)}s`);
-  console.log("After the upload, rebuild the site: its start files come from these parquet files.");
+  console.log("After the upload, purge the changed files from the CDN cache, then rebuild the site (see README.md).");
 }
 
 main().catch((err) => {

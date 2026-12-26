@@ -30,7 +30,7 @@ The raw system data spans 12 years and has significant inconsistencies, making i
 This is what you see when you visit [bikemap.nyc](https://bikemap.nyc).
 
 - **Data loading**: DuckDB WASM queries parquet files from the CDN using HTTP range requests. Trips load in 30-minute batches with lookahead prefetching.
-- **First load**: The build runs the same queries for the first batches of the default start date and writes them as static files (`apps/client/scripts/build-start-trips.ts`). So bikes move before DuckDB has loaded. If the parquet files of that day change, rebuild the site. Until then, the page reports stale start files in the browser console.
+- **First load**: The build runs the same queries for the first batches of the default start date and writes them as static files (`apps/client/scripts/build-start-trips.ts`). So bikes move before DuckDB has loaded. If the parquet files of that day change, purge them from the CDN cache and then rebuild the site. Until then, the page reports stale start files in the browser console.
 - **Processing**: A Web Worker decodes the polyline6 geometry and pre-computes timestamps with easing so that bikes slow down at station endpoints.
 - **Rendering**: Heavy lifting is done with deck.gl layers on top of Mapbox.
 - **Search**: Natural language date parsing via chrono-node lets you jump to any point in time or find a specific ride by querying the parquets directly.

@@ -21,8 +21,8 @@ class DuckDBService {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = this._initialize().catch((error: unknown) => {
-      // It starts while bikes already move, so a later batch must be able to try again
-      this.initPromise = null;
+      // DuckDB starts while bikes already move, so a later batch must be able to try again
+      this.terminate();
       throw error;
     });
     return this.initPromise;
@@ -45,7 +45,12 @@ class DuckDBService {
     const noopLogger: duckdb.Logger = { log: () => {} };
     this.db = new duckdb.AsyncDuckDB(noopLogger, worker);
 
-    await this.db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+    // AsyncDuckDB never settles its promises when the worker script fails to load
+    const workerFailed = new Promise<never>((_, reject) => {
+      worker.addEventListener("error", () => reject(new Error("The DuckDB worker failed to load")));
+    });
+
+    await Promise.race([this.db.instantiate(bundle.mainModule, bundle.pthreadWorker), workerFailed]);
     URL.revokeObjectURL(workerUrl);
 
     // Configure for partial HTTP reads (range requests)

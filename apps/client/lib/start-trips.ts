@@ -51,7 +51,7 @@ export async function checkStartTrips(): Promise<void> {
   for (const { parquetUrl, etag } of sources) {
     const current = (await fetch(parquetUrl, { method: "HEAD" })).headers.get("etag");
     if (current !== etag) {
-      throw new Error(`Start files are stale: ${parquetUrl} changed after the build. Rebuild the site.`);
+      throw new Error(`Start files are stale: ${parquetUrl} changed after the build. Purge it from the CDN cache, then rebuild the site.`);
     }
   }
 }
