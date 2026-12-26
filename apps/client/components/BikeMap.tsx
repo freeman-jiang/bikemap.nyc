@@ -663,7 +663,6 @@ export const BikeMap = () => {
       // Create new service
       const service = new TripDataService({
         realWindowStartMs,
-        animationStartDate,
         realFadeDurationMs,
         onError: (error) => useAnimationStore.getState().setLoadError(error),
       });
@@ -701,7 +700,7 @@ export const BikeMap = () => {
       serviceRef.current?.terminate();
       serviceRef.current = null;
     };
-  }, [realWindowStartMs, speedup, realFadeDurationMs, play, animationStartDate, dateSelectionKey]);
+  }, [realWindowStartMs, speedup, realFadeDurationMs, play, dateSelectionKey]);
 
   // Select a random visible biker with at least half their trip remaining
   const selectRandomBiker = useCallback(() => {

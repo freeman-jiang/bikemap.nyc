@@ -97,6 +97,11 @@ Upload the parquet files to a bucket:
 gcloud storage cp -r output/parquets/* gs://YOUR_BUCKET/parquets/
 ```
 
+Then:
+
+1. Purge the changed files from the CDN cache. The CDN keeps them for a year.
+2. Rebuild the site. Its start files come from these parquet files (`apps/client/scripts/build-start-trips.ts`).
+
 ## How It Works
 
 ### Station Names as Universal Key

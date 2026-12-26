@@ -3,8 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "bun run start-trips && next dev",
+    "build": "bun run start-trips && next build",
+    "start-trips": "bun scripts/build-start-trips.ts",
     "deploy": "bun run build && wrangler deploy",
     "start": "wrangler dev --ip 127.0.0.1 --port 3000",
     "lint": "bun lint"
