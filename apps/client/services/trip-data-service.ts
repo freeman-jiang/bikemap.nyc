@@ -1,8 +1,6 @@
-import {
-  CHUNKS_PER_BATCH,
-  SIM_BATCH_SIZE_MS,
-  SIM_CHUNK_SIZE_MS,
-} from "@/lib/config";
+import { CHUNKS_PER_BATCH, NUM_START_BATCHES } from "@/lib/config";
+import { checkStartTrips, fetchStartTrips, hasStartTrips } from "@/lib/start-trips";
+import { getBatchTrips } from "@/lib/trip-batches";
 import type {
   MainToWorkerMessage,
   ProcessedTrip,
@@ -14,9 +12,18 @@ import { duckdbService } from "@/services/duckdb-service";
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 3000;
 
+function createWorker(): Worker {
+  return new Worker(
+    new URL("../workers/trip-processor.worker.ts", import.meta.url),
+    { type: "module" }
+  );
+}
+
+// The first service takes this worker. It loads while the page starts, so the first bikes don't wait for it.
+let firstWorker = typeof window === "undefined" ? null : createWorker();
+
 export interface TripDataServiceConfig {
   realWindowStartMs: number;
-  animationStartDate: Date;
   realFadeDurationMs: number;
   onError?: (error: string | null) => void;
 }
@@ -50,7 +57,7 @@ export class TripDataService {
   }
 
   /**
-   * Initialize DuckDB, the worker, and load initial data.
+   * Initialize the worker and load initial data.
    * Must be called before using other methods.
    */
   async init(): Promise<Map<string, ProcessedTrip>> {
@@ -58,14 +65,8 @@ export class TripDataService {
 
     console.log("[TripDataService] Initializing...");
 
-    // Initialize DuckDB first (creates Parquet views)
-    await duckdbService.init();
-
-    // Create worker dynamically to avoid SSR issues
-    this.worker = new Worker(
-      new URL("../workers/trip-processor.worker.ts", import.meta.url),
-      { type: "module" }
-    );
+    this.worker = firstWorker ?? createWorker();
+    firstWorker = null;
 
     this.worker.onmessage = this.handleMessage.bind(this);
     this.worker.onerror = this.handleError.bind(this);
@@ -102,6 +103,10 @@ export class TripDataService {
     }
 
     console.log(`Trip data service initialized: ${tripMap.size} trips loaded`);
+
+    if (hasStartTrips({ realWindowStartMs, batchId: 0 })) {
+      this.loadDuckDBInBackground();
+    }
     return tripMap;
   }
 
@@ -130,6 +135,7 @@ export class TripDataService {
    * Prefetch a batch in the background.
    */
   prefetchBatch(batchId: number): void {
+    if (this.terminated) return;
     if (!this.loadedBatches.has(batchId) && !this.loadingBatches.has(batchId)) {
       this.loadBatch(batchId).catch((err) => {
         // Don't report errors if service was terminated (e.g., user changed time)
@@ -329,44 +335,30 @@ export class TripDataService {
   }
 
   private async fetchBatch(batchId: number): Promise<TripWithRoute[]> {
-    const { realWindowStartMs, animationStartDate } = this.config;
+    const { realWindowStartMs } = this.config;
 
-    const realBatchStartMs = realWindowStartMs + batchId * SIM_BATCH_SIZE_MS;
-    const realBatchEndMs = realBatchStartMs + SIM_BATCH_SIZE_MS;
-
-    console.log(`Fetching batch ${batchId} from DuckDB...`);
-
-    // For batch 0, fetch both range and overlap trips in parallel
-    if (batchId === 0) {
-      const [trips, overlapTrips] = await Promise.all([
-        duckdbService.getTripsInRange({
-          from: new Date(realBatchStartMs),
-          to: new Date(realBatchEndMs),
-        }),
-        duckdbService.getTripsOverlap({
-          chunkStart: animationStartDate,
-          chunkEnd: new Date(realWindowStartMs + SIM_CHUNK_SIZE_MS),
-        }),
-      ]);
-
-      // Merge and dedupe by id
-      const tripMap = new Map<string, TripWithRoute>();
-      for (const trip of overlapTrips) {
-        tripMap.set(trip.id, trip);
-      }
-      for (const trip of trips) {
-        tripMap.set(trip.id, trip);
-      }
-
-      console.log(
-        `Batch 0: ${trips.length} starting + ${overlapTrips.length} overlap = ${tripMap.size} unique`
-      );
-      return Array.from(tripMap.values());
+    if (hasStartTrips({ realWindowStartMs, batchId })) {
+      console.log(`Fetching batch ${batchId} from its start file...`);
+      return fetchStartTrips(batchId);
     }
 
-    return duckdbService.getTripsInRange({
-      from: new Date(realBatchStartMs),
-      to: new Date(realBatchEndMs),
-    });
+    await duckdbService.init();
+    console.log(`Fetching batch ${batchId} from DuckDB...`);
+    return getBatchTrips({ queries: duckdbService, realWindowStartMs, batchId });
+  }
+
+  /**
+   * After the start files, bikes come from DuckDB. Its first query is slow, because it also loads the parquet
+   * extension and the metadata of the day. So it runs long before its batch is due, and Search is ready early.
+   */
+  private async loadDuckDBInBackground(): Promise<void> {
+    try {
+      await duckdbService.init();
+      this.prefetchBatch(NUM_START_BATCHES);
+      await checkStartTrips();
+    } catch (error) {
+      // The next batch or search starts DuckDB again and shows its own error
+      console.error("[TripDataService] Background load failed:", error);
+    }
   }
 }

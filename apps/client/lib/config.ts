@@ -32,6 +32,10 @@ export const PREFETCH_THRESHOLD_CHUNKS = Math.floor(CHUNKS_PER_BATCH * 0.5);
 // Number of batches to prefetch ahead (for slow connections / high speedup)
 export const NUM_LOOKAHEAD_BATCHES = 2;
 
+// Number of batches that the build writes as static files for the default start date.
+// 8 batches play for 96 s at the default speed. In that time DuckDB loads also on a slow phone connection.
+export const NUM_START_BATCHES = 8;
+
 // =============================================================================
 // Rendering (visual tuning)
 // =============================================================================
