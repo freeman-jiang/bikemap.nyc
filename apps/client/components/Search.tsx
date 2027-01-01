@@ -5,11 +5,12 @@ import { EnterHint, Kbd } from "@/components/ui/kbd"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DATA_END_DATE, DATA_START_DATE, REAL_FADE_DURATION_MS } from "@/lib/config"
 import { formatDateTime, formatDateTimeFull, formatDateTimeShort, formatDistance, formatDurationMinutes, formatTimeRange } from "@/lib/format"
+import { searchStation, updateStationSearch, type StationQuery } from "@/lib/station-search"
 import { useAnimationStore } from "@/lib/stores/animation-store"
 import { usePickerStore } from "@/lib/stores/location-picker-store"
 import { useSearchStore } from "@/lib/stores/search-store"
 import { useStationsStore, type Station } from "@/lib/stores/stations-store"
-import { filterTrips } from "@/lib/trip-filters"
+import type { TripWithRoute } from "@/lib/trip-types"
 import { cn } from "@/lib/utils"
 import { duckdbService } from "@/services/duckdb-service"
 import distance from "@turf/distance"
@@ -22,37 +23,28 @@ import React from "react"
 
 type SearchMode = "ride" | "time"
 
-/** ± 30 minutes search window around the selected time */
-const SEARCH_WINDOW_MS = 30 * 60 * 1000
-
 type StationWithDistance = Station & { distance: number }
-
-type Trip = {
-  id: string
-  startStationName: string
-  endStationName: string
-  startedAt: Date
-  endedAt: Date
-  bikeType: string
-  memberCasual: string
-  routeDistance: number | null
-}
 
 const MAX_RESULTS = 15
 
+function focusInput() {
+  setTimeout(() => {
+    const input = document.querySelector<HTMLInputElement>('[cmdk-input]')
+    input?.focus()
+  }, 0)
+}
+
 export function Search() {
-  const { isOpen, open: openSearch, toggle, close, step, setStep, datetimeHistory, addToHistory } = useSearchStore()
+  const { isOpen, open: openSearch, close, step, setStep, datetimeHistory, addToHistory } = useSearchStore()
   const [search, setSearch] = React.useState("")
 
   // Mode switching (ride search vs time jump)
   const [mode, setMode] = React.useState<SearchMode>("time")
 
   // Multi-step flow state
-  const [selectedStation, setSelectedStation] = React.useState<Station | null>(null)
+  const [stationSearch, dispatch] = React.useReducer(updateStationSearch, { status: "idle" })
   const [datetimeInput, setDatetimeInput] = React.useState("")
-  const [trips, setTrips] = React.useState<Trip[]>([])
   const [resultsSearch, setResultsSearch] = React.useState("")
-  const [isLoadingTrips, setIsLoadingTrips] = React.useState(false)
 
   // History navigation state
   const [historyIndex, setHistoryIndex] = React.useState(-1)
@@ -76,45 +68,69 @@ export function Search() {
   // Check if parsed date is outside available data range
   const isDateOutOfRange = !!parsedDate && (parsedDate < DATA_START_DATE || parsedDate > DATA_END_DATE)
 
+  const handleOpenChange = React.useCallback((newOpen: boolean) => {
+    if (newOpen) {
+      openSearch()
+      return
+    }
+    dispatch({ status: "idle" })
+    close()
+    setStep("datetime")
+    setDatetimeInput("")
+    setSearch("")
+    setResultsSearch("")
+    setHistoryIndex(-1)
+    setSavedInput("")
+  }, [close, openSearch, setStep])
+
+  const handleBackToStation = React.useCallback(() => {
+    dispatch({ status: "idle" })
+    setStep("station")
+    setResultsSearch("")
+    setSearch("")
+    focusInput()
+  }, [setStep])
+
+  const handleBackToDatetime = React.useCallback(() => {
+    setStep("datetime")
+    setSearch("")
+    focusInput()
+  }, [setStep])
+
+  React.useEffect(() => {
+    if (stationSearch.status === "failed") {
+      console.error("Failed to load trips:", stationSearch.error)
+    }
+  }, [stationSearch])
+
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        toggle()
+        handleOpenChange(!isOpen)
       }
       // Tab to switch modes (only when dialog is open and on datetime step)
       if (e.key === "Tab" && isOpen && step === "datetime") {
         e.preventDefault()
         setMode((m) => (m === "ride" ? "time" : "ride"))
-        // Re-focus the input after mode switch
-        setTimeout(() => {
-          const input = document.querySelector<HTMLInputElement>('[cmdk-input]')
-          input?.focus()
-        }, 0)
+        focusInput()
       }
     }
     document.addEventListener("keydown", down)
     return () => document.removeEventListener("keydown", down)
-  }, [toggle, isOpen, step])
+  }, [handleOpenChange, isOpen, step])
 
   // Handle Esc key: go back to previous step instead of closing dialog
   const handleEscapeKeyDown = React.useCallback((e: KeyboardEvent) => {
     if (step === "station") {
       e.preventDefault()
-      setStep("datetime")
-      setSearch("")
-      focusInput()
+      handleBackToDatetime()
     } else if (step === "results") {
       e.preventDefault()
-      setStep("station")
-      setSelectedStation(null)
-      setTrips([])
-      setResultsSearch("")
-      setSearch("")
-      focusInput()
+      handleBackToStation()
     }
     // step === "datetime" falls through to default dialog close behavior
-  }, [step, setStep])
+  }, [step, handleBackToDatetime, handleBackToStation])
 
   React.useEffect(() => {
     loadStations()
@@ -137,22 +153,6 @@ export function Search() {
       openSearch()
     }
   }, [pickedLocation, openSearch])
-
-  // Reset state when dialog closes
-  const handleOpenChange = (newOpen: boolean) => {
-    if (newOpen) {
-      openSearch()
-    } else {
-      close()
-      setStep("datetime")
-      setSelectedStation(null)
-      setDatetimeInput("")
-      setSearch("")
-      setTrips([])
-      setHistoryIndex(-1)
-      setSavedInput("")
-    }
-  }
 
   const nameFzf = React.useMemo(
     () => new Fzf(stations, { selector: (s) => s.name }),
@@ -226,6 +226,8 @@ export function Search() {
 
   // Filter trips by end station name + neighborhood
   const filteredTrips = React.useMemo(() => {
+    if (stationSearch.status !== "ready") return []
+    const trips = stationSearch.trips
     const query = resultsSearch.trim()
     if (!query) return trips
 
@@ -237,77 +239,27 @@ export function Search() {
     })
 
     return tripFzf.find(query).map((r) => r.item)
-  }, [trips, resultsSearch, getStation])
+  }, [stationSearch, resultsSearch, getStation])
 
   const handlePickFromMap = () => {
     close()
     startPicking()
   }
 
+  const loadRides = (query: StationQuery) => {
+    focusInput()
+    return searchStation({ query, service: duckdbService, dispatch })
+  }
 
-  const handleSelectStation = async (station: Station | StationWithDistance) => {
+  const handleSelectStation = (station: Station) => {
     if (!parsedDate) {
       throw new Error("Cannot select station without a parsed date")
     }
 
-    // Optimistically transition to results step
-    setSelectedStation(station)
-    setTrips([]) // Clear previous results
-    setSearch("") // Clear search input
-    setResultsSearch("") // Clear results search for fresh input
-    setStep("results")
-    setIsLoadingTrips(true)
-    // Focus will be called after component updates
-    setTimeout(() => {
-      const input = document.querySelector<HTMLInputElement>('[cmdk-input]')
-      input?.focus()
-    }, 0)
-
-    try {
-      // Initialize DuckDB if not already done
-      await duckdbService.init()
-
-      const rawTrips = await duckdbService.getTripsFromStation({
-        startStationName: station.name,
-        datetime: parsedDate,
-        intervalMs: SEARCH_WINDOW_MS,
-      })
-
-      // Filter trips (must have route, valid speed, etc.)
-      const filtered = filterTrips(rawTrips)
-      console.log("Trips from station:", filtered)
-      setTrips(filtered)
-    } catch (error) {
-      console.error("Failed to load trips:", error)
-      // Keep trips as empty array on error
-    } finally {
-      setIsLoadingTrips(false)
-    }
-  }
-
-  // Focus the command input after step transitions
-  const focusInput = () => {
-    setTimeout(() => {
-      const input = document.querySelector<HTMLInputElement>('[cmdk-input]')
-      input?.focus()
-    }, 0)
-  }
-
-  // From station step, go back to datetime step
-  const handleBackToDatetime = () => {
-    setStep("datetime")
     setSearch("")
-    focusInput()
-  }
-
-  // From results step, go back to station step
-  const handleBackToStation = () => {
-    setStep("station")
-    setSelectedStation(null)
-    setTrips([])
     setResultsSearch("")
-    setSearch("") // Clear station search for fresh input
-    focusInput()
+    setStep("results")
+    return loadRides({ station, timeMs: parsedDate.getTime() })
   }
 
   const handleConfirmDatetime = () => {
@@ -362,7 +314,7 @@ export function Search() {
     setHistoryIndex(-1)
   }
 
-  const handleSelectTrip = (trip: Trip) => {
+  const handleSelectTrip = (trip: TripWithRoute) => {
     const { setAnimationStartDate, selectTrip, speedup } = useAnimationStore.getState()
 
     // Start animation at fade-in time (accounting for speedup)
@@ -370,9 +322,10 @@ export function Search() {
     setAnimationStartDate(realStartTimeMs)
 
     const endStation = getStation(trip.endStationName)
-    if (!selectedStation) {
+    if (stationSearch.status === "idle") {
       throw new Error(`No station selected`)
     }
+    const selectedStation = stationSearch.request.station
 
     // Select the trip - BikeMap will render it once trips load
     selectTrip({
@@ -546,7 +499,8 @@ export function Search() {
   }
 
   // Render results step
-  if (step === "results" && selectedStation) {
+  if (step === "results" && stationSearch.status !== "idle") {
+    const { station } = stationSearch.request
     return (
       <CommandDialog open={isOpen} onOpenChange={handleOpenChange} onEscapeKeyDown={handleEscapeKeyDown} className="sm:max-w-xl" shouldFilter={false}>
         <div className="flex items-center gap-2 border-b px-3 py-2 min-w-0 pr-10">
@@ -556,9 +510,9 @@ export function Search() {
           >
             <ArrowLeft className="size-4" />
           </button>
-          <span className="font-medium truncate">{selectedStation.name}</span>
+          <span className="font-medium truncate">{station.name}</span>
           <AnimatePresence mode="wait">
-            {isLoadingTrips ? (
+            {stationSearch.status === "loading" ? (
               <motion.div
                 key="loading-spinner"
                 initial={{ opacity: 0 }}
@@ -568,14 +522,14 @@ export function Search() {
               >
                 <Loader2 className="size-4 animate-spin text-muted-foreground shrink-0" />
               </motion.div>
-            ) : (
+            ) : stationSearch.status === "ready" && (
               <motion.span
                 key="trip-count"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 className="text-muted-foreground shrink-0"
               >
-                · {trips.length} ride{trips.length !== 1 ? "s" : ""}
+                · {stationSearch.trips.length} ride{stationSearch.trips.length !== 1 ? "s" : ""}
               </motion.span>
             )}
           </AnimatePresence>
@@ -588,8 +542,24 @@ export function Search() {
         />
         <CommandList className="max-h-[500px]">
           <AnimatePresence mode="wait">
-            {/* Empty state - no results after loading */}
-            {!isLoadingTrips && trips.length === 0 && (
+            {stationSearch.status === "failed" && (
+              <motion.div key="error" role="alert" className="py-6 text-center text-sm text-muted-foreground">
+                Could not load rides.{" "}
+                <button
+                  type="button"
+                  className="underline hover:text-foreground"
+                  onClick={() => loadRides(stationSearch.request)}
+                  onKeyDown={(event) => {
+                    // The command menu would cancel the button's native Enter action.
+                    if (event.key === "Enter") event.stopPropagation()
+                  }}
+                >
+                  Retry
+                </button>
+              </motion.div>
+            )}
+
+            {stationSearch.status === "ready" && stationSearch.trips.length === 0 && (
               <motion.div
                 key="empty"
                 initial={{ opacity: 0 }}
@@ -601,7 +571,7 @@ export function Search() {
             )}
 
             {/* Results - show filtered trips */}
-            {!isLoadingTrips && filteredTrips.length > 0 && (
+            {stationSearch.status === "ready" && filteredTrips.length > 0 && (
               <motion.div
                 key="results-list"
                 initial={{ opacity: 0, filter: "blur(4px)" }}
@@ -653,7 +623,7 @@ export function Search() {
             )}
 
             {/* Filtered empty state - has trips but filter returned nothing */}
-            {!isLoadingTrips && trips.length > 0 && filteredTrips.length === 0 && (
+            {stationSearch.status === "ready" && stationSearch.trips.length > 0 && filteredTrips.length === 0 && (
               <motion.div
                 key="filtered-empty"
                 initial={{ opacity: 0 }}
