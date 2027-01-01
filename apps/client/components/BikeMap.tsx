@@ -14,7 +14,7 @@ import {
   SIM_GRAPH_WINDOW_SIZE_MS,
   SIM_TRAIL_LENGTH_MS,
 } from "@/lib/config";
-import { createFirstMapFrame, loadThenPlay } from "@/lib/first-playback";
+import { createFirstMapFrame, loadThenPlay, stationPlayback, type PendingPlayback } from "@/lib/first-playback";
 import { createThrottledSampler } from "@/lib/misc";
 import { useAnimationStore } from "@/lib/stores/animation-store";
 import { usePickerStore } from "@/lib/stores/location-picker-store";
@@ -402,8 +402,7 @@ export const BikeMap = () => {
   const playPauseButtonRef = useRef<HTMLButtonElement>(null);
   const randomButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Track if animation was playing before entering station view
-  const wasPlayingBeforeStationViewRef = useRef<boolean>(false);
+  const pendingPlaybackRef = useRef<PendingPlayback>(null);
 
   // Helper to trigger button press animation
   const triggerButtonAnimation = useCallback((ref: React.RefObject<HTMLButtonElement | null>) => {
@@ -585,29 +584,26 @@ export const BikeMap = () => {
   }, [storePlay, startLoop]);
 
   const pause = useCallback(() => {
-    if (rafRef.current) {
+    if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
     storePause();
   }, [storePause]);
 
-  // Pause animation when showing stations, resume when back to bikes (only if was playing before)
-  useEffect(() => {
-    const showStations = searchStep === "station" || searchStep === "results";
-    if (showStations) {
-      // Save current playing state before pausing
-      wasPlayingBeforeStationViewRef.current = rafRef.current !== null;
-      if (rafRef.current) {
-        pause();
-      }
-    } else if (searchStep === "datetime" && animStateRef.current !== "init") {
-      // Only resume if animation was playing before entering station view
-      if (wasPlayingBeforeStationViewRef.current && !rafRef.current) {
-        resume();
-      }
-    }
-  }, [searchStep, pause, resume]);
+  const syncPlayback = useCallback(() => {
+    const { action, pending } = stationPlayback({
+      step: useSearchStore.getState().step,
+      running: rafRef.current !== null,
+      pending: pendingPlaybackRef.current,
+    });
+    pendingPlaybackRef.current = pending;
+    if (action === "pause") pause();
+    if (action === "resume") resume();
+    if (action === "play") play();
+  }, [pause, play, resume]);
+
+  useEffect(syncPlayback, [searchStep, syncPlayback]);
 
   // Toggle play/pause based on current state
   const togglePlayPause = useCallback(() => {
@@ -635,11 +631,6 @@ export const BikeMap = () => {
     if (!isInitialMount) {
       console.log("Config changed, resetting animation...");
 
-      // Stop current animation
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
       lastTimestampRef.current = null;
 
       // Clear all state
@@ -687,14 +678,8 @@ export const BikeMap = () => {
           setActiveTrips(Array.from(tripMapRef.current.values()));
           useAnimationStore.getState().setIsLoadingTrips(false);
 
-          // Auto-play after trips and map load
-          play();
-          const { step } = useSearchStore.getState();
-          if (step === "station" || step === "results") {
-            // The station view is open, so start when it closes
-            pause();
-            wasPlayingBeforeStationViewRef.current = true;
-          }
+          pendingPlaybackRef.current = "play";
+          syncPlayback();
         },
         onError: (message) => {
           useAnimationStore.getState().setLoadError(message);
@@ -705,12 +690,14 @@ export const BikeMap = () => {
 
     initService();
 
-    // Cleanup on unmount
+    // Discard the old intent before a new trip load or unmount.
     return () => {
+      pendingPlaybackRef.current = null;
+      pause();
       serviceRef.current?.terminate();
       serviceRef.current = null;
     };
-  }, [realWindowStartMs, speedup, realFadeDurationMs, play, pause, firstMapFrame, dateSelectionKey]);
+  }, [realWindowStartMs, speedup, realFadeDurationMs, syncPlayback, pause, firstMapFrame, dateSelectionKey]);
 
   // Select a random visible biker with at least half their trip remaining
   const selectRandomBiker = useCallback(() => {

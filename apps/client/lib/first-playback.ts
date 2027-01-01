@@ -1,3 +1,18 @@
+import type { SearchStep } from "./stores/search-store";
+
+export type PendingPlayback = "play" | "resume" | null;
+
+/** Keep the same intent while moving between the station and results views. */
+export function stationPlayback({ step, running, pending }: {
+  step: SearchStep;
+  running: boolean;
+  pending: PendingPlayback;
+}): { action: PendingPlayback | "pause"; pending: PendingPlayback } {
+  if (step === "datetime") return { action: running ? null : pending, pending: null };
+  if (running) return { action: "pause", pending: "resume" };
+  return { action: null, pending };
+}
+
 /** Playback starts without the map after this time. */
 export const MAP_WAIT_MS = 8000;
 /** Tiles hang when none arrives for this time. */
@@ -7,23 +22,21 @@ export const TILE_STALL_MS = 3000;
 export type TileEvent = {
   sourceId?: string;
   sourceDataType?: "metadata" | "content" | "visibility" | "error";
-  tile?: unknown;
+  tile?: object;
 };
 
 /** The part of a Mapbox map that the wait uses */
 export interface TileMap {
-  on(type: "render" | "sourcedata" | "sourcedataloading" | "error", listener: (event: TileEvent) => void): unknown;
-  off(type: "render" | "sourcedata" | "sourcedataloading" | "error", listener: (event: TileEvent) => void): unknown;
+  on(type: "render" | "sourcedata" | "sourcedataloading" | "error", listener: (event: TileEvent) => void): void;
+  off(type: "render" | "sourcedata" | "sourcedataloading" | "error", listener: (event: TileEvent) => void): void;
   loaded(): boolean;
   areTilesLoaded(): boolean;
   isSourceLoaded(id: string): boolean;
   getSource(id: string): object | undefined;
   triggerRepaint(): void;
   getRenderWorldCopies(): boolean;
-  setRenderWorldCopies(renderWorldCopies: boolean): unknown;
+  setRenderWorldCopies(renderWorldCopies: boolean): void;
 }
-
-export type FirstMapFrame = ReturnType<typeof createFirstMapFrame>;
 
 /**
  * Waits once for a map frame that shows all visible tiles. `ready` resolves at that frame, or at the deadline.
@@ -140,7 +153,7 @@ export function createFirstMapFrame() {
     map.on("sourcedata", onSourceData);
     map.on("sourcedataloading", onSourceLoading);
     map.on("error", onError);
-    // After the deadline, no retry may clear the tiles
+    // Do not start another retry after the deadline.
     void ready.then(stop);
     restartStallTimer();
     // A reused map can be idle already

@@ -1,5 +1,28 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test"
-import { createFirstMapFrame, loadThenPlay, MAP_WAIT_MS, TILE_STALL_MS, type TileEvent, type TileMap } from "../lib/first-playback"
+import { createFirstMapFrame, loadThenPlay, MAP_WAIT_MS, stationPlayback, TILE_STALL_MS, type PendingPlayback, type TileEvent, type TileMap } from "../lib/first-playback"
+
+for (const steps of [["station"], ["results"], ["station", "results"], ["results", "station"]] as const) {
+  test(`map ready during ${steps.join(" then ")} starts once on close`, () => {
+    let pending: PendingPlayback = "play"
+    for (const step of steps) {
+      const next = stationPlayback({ step, running: false, pending })
+      expect(next).toEqual({ action: null, pending: "play" })
+      pending = next.pending
+    }
+    expect(stationPlayback({ step: "datetime", running: false, pending })).toEqual({ action: "play", pending: null })
+    expect(stationPlayback({ step: "datetime", running: true, pending: null })).toEqual({ action: null, pending: null })
+  })
+}
+
+test("station search resumes only the same running animation", () => {
+  const entering = stationPlayback({ step: "station", running: true, pending: null })
+  expect(entering).toEqual({ action: "pause", pending: "resume" })
+  const results = stationPlayback({ step: "results", running: false, pending: entering.pending })
+  expect(results.action).toBeNull()
+  expect(stationPlayback({ step: "datetime", running: false, pending: results.pending })).toEqual({ action: "resume", pending: null })
+  // A ride selection discards the previous intent before the next trips arrive.
+  expect(stationPlayback({ step: "datetime", running: false, pending: null })).toEqual({ action: null, pending: null })
+})
 
 type Tile = "loading" | "loaded" | "errored"
 type EventType = "render" | "sourcedata" | "sourcedataloading" | "error"
