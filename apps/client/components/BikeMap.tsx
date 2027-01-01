@@ -14,6 +14,7 @@ import {
   SIM_GRAPH_WINDOW_SIZE_MS,
   SIM_TRAIL_LENGTH_MS,
 } from "@/lib/config";
+import { createFirstMapFrame, loadThenPlay, stationPlayback, type PendingPlayback } from "@/lib/first-playback";
 import { createThrottledSampler } from "@/lib/misc";
 import { useAnimationStore } from "@/lib/stores/animation-store";
 import { usePickerStore } from "@/lib/stores/location-picker-store";
@@ -29,7 +30,7 @@ import { Info, Pause, Play, Search, Shuffle } from "lucide-react";
 import "mapbox-gl/dist/mapbox-gl.css";
 import { AnimatePresence } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Map as MapboxMap } from "react-map-gl/mapbox";
+import { Map as MapboxMap, type MapRef } from "react-map-gl/mapbox";
 import { ActiveRidesPanel, type ActiveRidesPanelRef } from "./ActiveRidesPanel";
 import { MapControlButton } from "./MapControlButton";
 import { SelectedTripPanel } from "./SelectedTripPanel";
@@ -335,6 +336,8 @@ export const BikeMap = () => {
   const [graphData, setGraphData] = useState<GraphDataPoint[]>([]);
   const [bearing, setBearing] = useState(0);
   const [showHud, setShowHud] = useState(true);
+  const [mapRef, setMapRef] = useState<MapRef | null>(null);
+  const [firstMapFrame] = useState(createFirstMapFrame);
 
   const { isPickingLocation, setPickedLocation, pickedLocation } = usePickerStore();
   const { getStation, load: loadStations, stations } = useStationsStore();
@@ -350,6 +353,12 @@ export const BikeMap = () => {
   useEffect(() => {
     loadStations();
   }, [loadStations]);
+
+  // The first playback waits for the map tiles
+  useEffect(() => firstMapFrame.start(), [firstMapFrame]);
+  useEffect(() => {
+    if (mapRef) return firstMapFrame.watch(mapRef.getMap());
+  }, [firstMapFrame, mapRef]);
 
   // Esc key handler: deselect selected trip
   useEffect(() => {
@@ -393,8 +402,7 @@ export const BikeMap = () => {
   const playPauseButtonRef = useRef<HTMLButtonElement>(null);
   const randomButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Track if animation was playing before entering station view
-  const wasPlayingBeforeStationViewRef = useRef<boolean>(false);
+  const pendingPlaybackRef = useRef<PendingPlayback>(null);
 
   // Helper to trigger button press animation
   const triggerButtonAnimation = useCallback((ref: React.RefObject<HTMLButtonElement | null>) => {
@@ -576,29 +584,26 @@ export const BikeMap = () => {
   }, [storePlay, startLoop]);
 
   const pause = useCallback(() => {
-    if (rafRef.current) {
+    if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
     storePause();
   }, [storePause]);
 
-  // Pause animation when showing stations, resume when back to bikes (only if was playing before)
-  useEffect(() => {
-    const showStations = searchStep === "station" || searchStep === "results";
-    if (showStations) {
-      // Save current playing state before pausing
-      wasPlayingBeforeStationViewRef.current = rafRef.current !== null;
-      if (rafRef.current) {
-        pause();
-      }
-    } else if (searchStep === "datetime" && animStateRef.current !== "init") {
-      // Only resume if animation was playing before entering station view
-      if (wasPlayingBeforeStationViewRef.current && !rafRef.current) {
-        resume();
-      }
-    }
-  }, [searchStep, pause, resume]);
+  const syncPlayback = useCallback(() => {
+    const { action, pending } = stationPlayback({
+      step: useSearchStore.getState().step,
+      running: rafRef.current !== null,
+      pending: pendingPlaybackRef.current,
+    });
+    pendingPlaybackRef.current = pending;
+    if (action === "pause") pause();
+    if (action === "resume") resume();
+    if (action === "play") play();
+  }, [pause, play, resume]);
+
+  useEffect(syncPlayback, [searchStep, syncPlayback]);
 
   // Toggle play/pause based on current state
   const togglePlayPause = useCallback(() => {
@@ -616,27 +621,16 @@ export const BikeMap = () => {
   }, []);
 
   // Initialize service and reload when config changes
-  const configRef = useRef<{ realWindowStartMs: number; speedup: number; dateSelectionKey: number } | null>(null);
+  // Every run needs a new service, because the cleanup ends the old one (strict mode also runs it without a change)
+  const hasMountedRef = useRef(false);
   useEffect(() => {
-    const prev = configRef.current;
-    const isInitialMount = prev === null;
-
-    // Skip if config unchanged (but always run on initial mount)
-    if (!isInitialMount &&
-        prev.realWindowStartMs === realWindowStartMs &&
-        prev.speedup === speedup &&
-        prev.dateSelectionKey === dateSelectionKey) return;
-    configRef.current = { realWindowStartMs, speedup, dateSelectionKey };
+    const isInitialMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
 
     // Only log and reset state on config changes, not initial mount
     if (!isInitialMount) {
       console.log("Config changed, resetting animation...");
 
-      // Stop current animation
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
       lastTimestampRef.current = null;
 
       // Clear all state
@@ -669,38 +663,41 @@ export const BikeMap = () => {
 
       serviceRef.current = service;
 
-      try {
-        // Initialize and get initial trips
-        const initialTrips = await service.init();
+      await loadThenPlay({
+        loadTrips: () => service.init(),
+        mapReady: firstMapFrame.ready,
+        isCurrent: () => serviceRef.current === service,
+        onReady: (initialTrips) => {
+          // Copy to local ref
+          tripMapRef.current = initialTrips;
+          for (let i = 0; i <= 2; i++) {
+            loadedChunksRef.current.add(i);
+          }
+          lastBatchRef.current = 0;
 
-        // Copy to local ref
-        tripMapRef.current = initialTrips;
-        for (let i = 0; i <= 2; i++) {
-          loadedChunksRef.current.add(i);
-        }
-        lastBatchRef.current = 0;
+          setActiveTrips(Array.from(tripMapRef.current.values()));
+          useAnimationStore.getState().setIsLoadingTrips(false);
 
-        setActiveTrips(Array.from(tripMapRef.current.values()));
-        useAnimationStore.getState().setIsLoadingTrips(false);
-
-        // Auto-play after trips load
-        play();
-      } catch (error) {
-        useAnimationStore.getState().setLoadError(
-          error instanceof Error ? error.message : "Failed to load trips"
-        );
-        useAnimationStore.getState().setIsLoadingTrips(false);
-      }
+          pendingPlaybackRef.current = "play";
+          syncPlayback();
+        },
+        onError: (message) => {
+          useAnimationStore.getState().setLoadError(message);
+          useAnimationStore.getState().setIsLoadingTrips(false);
+        },
+      });
     };
 
     initService();
 
-    // Cleanup on unmount
+    // Discard the old intent before a new trip load or unmount.
     return () => {
+      pendingPlaybackRef.current = null;
+      pause();
       serviceRef.current?.terminate();
       serviceRef.current = null;
     };
-  }, [realWindowStartMs, speedup, realFadeDurationMs, play, dateSelectionKey]);
+  }, [realWindowStartMs, speedup, realFadeDurationMs, syncPlayback, pause, firstMapFrame, dateSelectionKey]);
 
   // Select a random visible biker with at least half their trip remaining
   const selectRandomBiker = useCallback(() => {
@@ -978,6 +975,7 @@ export const BikeMap = () => {
         getCursor={() => (isPickingLocation ? "crosshair" : "grab")}
       >
         <MapboxMap
+          ref={setMapRef}
           mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
           mapStyle="mapbox://styles/mapbox/dark-v11"
           reuseMaps
